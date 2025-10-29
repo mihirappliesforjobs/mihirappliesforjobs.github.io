@@ -4,7 +4,7 @@ let priceDistributionChart = null;
 // Load data on page load
 document.addEventListener('DOMContentLoaded', function() {
     loadSuburbData();
-    
+
     // Allow Enter key to trigger search
     document.getElementById('suburbInput').addEventListener('keypress', function(e) {
         if (e.key === 'Enter') {
@@ -15,38 +15,53 @@ document.addEventListener('DOMContentLoaded', function() {
 
 async function loadSuburbData() {
     const suburbInput = document.getElementById('suburbInput').value.trim();
-    
+
     if (!suburbInput) {
         showError('Please enter a suburb name');
         return;
     }
-    
+
     // Show loading, hide content and errors
     document.getElementById('loadingSpinner').classList.remove('d-none');
     document.getElementById('dashboardContent').classList.add('d-none');
     document.getElementById('errorAlert').classList.add('d-none');
-    
+
     try {
-        const response = await fetch(`https://www.microburbs.com.au/report_generator/api/suburb/properties?suburb=${encodeURIComponent(suburbInput)}`, {
+        const corsProxy = 'https://corsproxy.io/?';
+        const apiUrl = `https://www.microburbs.com.au/report_generator/api/suburb/properties?suburb=${suburbInput}`;
+        const proxiedUrl = corsProxy + encodeURIComponent(apiUrl);
+        console.log('Fetching URL:', proxiedUrl);
+
+        const response = await fetch(proxiedUrl, {
             method: "GET",
             headers: {
                 "Authorization": "Bearer test",
                 "Content-Type": "application/json"
             }
         });
-        
+
         if (!response.ok) {
             throw new Error(`API returned status ${response.status}`);
         }
-        
-        const data = await response.json();
-        
-        // Hide loading
+
+        const text = await response.text();
+        const cleanText = text.replace(/\bNaN\b/g, 'null');  // Replace all standalone NaN with null
+
+        let data;
+        try {
+            data = JSON.parse(cleanText);
+        } catch (err) {
+            console.error("Error parsing JSON:", err);
+            console.error("Cleaned response text:", cleanText);
+            showError(`API returned invalid JSON data even after cleanup:\n${cleanText}`);
+            document.getElementById('loadingSpinner').classList.add('d-none');
+            return;
+        }
+
+
         document.getElementById('loadingSpinner').classList.add('d-none');
-        
-        // Process and display data
         displayDashboard(data, suburbInput);
-        
+
     } catch (error) {
         console.error("Error:", error);
         document.getElementById('loadingSpinner').classList.add('d-none');
@@ -62,43 +77,45 @@ function showError(message) {
 function displayDashboard(data, suburbName) {
     // Show dashboard
     document.getElementById('dashboardContent').classList.remove('d-none');
-    
+
     // Update suburb name
     document.getElementById('suburbName').textContent = suburbName;
-    document.getElementById('lastUpdated').textContent = `Last updated: ${new Date().toLocaleDateString('en-AU', { 
-        year: 'numeric', 
-        month: 'long', 
-        day: 'numeric' 
+    document.getElementById('lastUpdated').textContent = `Last updated: ${new Date().toLocaleDateString('en-AU', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric'
     })}`;
-    
-    // Process properties data
-    const properties = data.properties || [];
-    
+
+    // Process 'results' array from API response
+    const properties = data.results || [];
+
     if (properties.length === 0) {
         showError('No property data available for this suburb');
         return;
     }
-    
+
     // Calculate metrics
-    const prices = properties.map(p => p.price).filter(p => p && p > 0);
+    const prices = properties
+        .map(p => (typeof p.price === 'number' && !isNaN(p.price) && p.price > 0) ? p.price : null)
+        .filter(p => p !== null);
+
     const avgPrice = prices.length > 0 ? prices.reduce((a, b) => a + b, 0) / prices.length : 0;
     const medianPrice = calculateMedian(prices);
     const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
     const maxPrice = prices.length > 0 ? Math.max(...prices) : 0;
-    
+
     // Update metric cards
     document.getElementById('totalProperties').textContent = properties.length.toLocaleString();
     document.getElementById('avgPrice').textContent = formatPrice(avgPrice);
     document.getElementById('medianPrice').textContent = formatPrice(medianPrice);
     document.getElementById('priceRange').textContent = `${formatPrice(minPrice)} - ${formatPrice(maxPrice)}`;
-    
+
     // Update property count badge
     document.getElementById('propertyCount').textContent = `${properties.length} properties`;
-    
+
     // Render charts
     renderPropertyTypeChart(properties);
     renderPriceDistributionChart(prices);
-    
     // Render property table
     renderPropertyTable(properties);
 }
@@ -121,14 +138,12 @@ function renderPropertyTypeChart(properties) {
         const type = prop.property_type || 'Unknown';
         typeCounts[type] = (typeCounts[type] || 0) + 1;
     });
-    
+
     const ctx = document.getElementById('propertyTypeChart');
-    
-    // Destroy existing chart
     if (propertyTypeChart) {
         propertyTypeChart.destroy();
     }
-    
+
     propertyTypeChart = new Chart(ctx, {
         type: 'doughnut',
         data: {
@@ -136,12 +151,7 @@ function renderPropertyTypeChart(properties) {
             datasets: [{
                 data: Object.values(typeCounts),
                 backgroundColor: [
-                    '#0d6efd',
-                    '#198754',
-                    '#ffc107',
-                    '#dc3545',
-                    '#6f42c1',
-                    '#fd7e14'
+                    '#0d6efd', '#198754', '#ffc107', '#dc3545', '#6f42c1', '#fd7e14'
                 ],
                 borderWidth: 2,
                 borderColor: '#fff'
@@ -149,15 +159,12 @@ function renderPropertyTypeChart(properties) {
         },
         options: {
             responsive: true,
-            maintainAspectRatio: true,
             plugins: {
                 legend: {
                     position: 'bottom',
                     labels: {
                         padding: 15,
-                        font: {
-                            size: 12
-                        }
+                        font: { size: 12 }
                     }
                 },
                 tooltip: {
@@ -178,35 +185,30 @@ function renderPropertyTypeChart(properties) {
 
 function renderPriceDistributionChart(prices) {
     if (prices.length === 0) return;
-    
-    // Create price ranges
+
     const min = Math.min(...prices);
     const max = Math.max(...prices);
     const range = max - min;
-    const bucketSize = range / 6;
-    
+    const bucketSize = range / 6 || 1; // avoid division by zero
+
     const buckets = Array(6).fill(0);
     const labels = [];
-    
     for (let i = 0; i < 6; i++) {
         const start = min + (i * bucketSize);
         const end = min + ((i + 1) * bucketSize);
         labels.push(`${formatPrice(start)}`);
-        
         prices.forEach(price => {
             if (price >= start && (i === 5 ? price <= end : price < end)) {
                 buckets[i]++;
             }
         });
     }
-    
+
     const ctx = document.getElementById('priceDistributionChart');
-    
-    // Destroy existing chart
     if (priceDistributionChart) {
         priceDistributionChart.destroy();
     }
-    
+
     priceDistributionChart = new Chart(ctx, {
         type: 'bar',
         data: {
@@ -221,11 +223,8 @@ function renderPriceDistributionChart(prices) {
         },
         options: {
             responsive: true,
-            maintainAspectRatio: true,
             plugins: {
-                legend: {
-                    display: false
-                },
+                legend: { display: false },
                 tooltip: {
                     callbacks: {
                         label: function(context) {
@@ -237,9 +236,7 @@ function renderPriceDistributionChart(prices) {
             scales: {
                 y: {
                     beginAtZero: true,
-                    ticks: {
-                        stepSize: 1
-                    }
+                    ticks: { stepSize: 1 }
                 }
             }
         }
@@ -249,26 +246,22 @@ function renderPriceDistributionChart(prices) {
 function renderPropertyTable(properties) {
     const tbody = document.getElementById('propertyTableBody');
     tbody.innerHTML = '';
-    
-    // Sort by price descending
+
     const sortedProperties = [...properties].sort((a, b) => (b.price || 0) - (a.price || 0));
-    
-    // Limit to first 50 properties for performance
     const displayProperties = sortedProperties.slice(0, 50);
-    
+
     displayProperties.forEach(prop => {
-        const row = document.createElement('tr');
-        
-        const address = prop.address || 'N/A';
+        const address = prop.address ? `${prop.address.street || 'N/A'}` : 'N/A';
         const type = prop.property_type || 'N/A';
-        const bedrooms = prop.bedrooms || '-';
-        const bathrooms = prop.bathrooms || '-';
+        const bedrooms = (prop.attributes && typeof prop.attributes.bedrooms === 'number') ? prop.attributes.bedrooms : '-';
+        const bathrooms = (prop.attributes && typeof prop.attributes.bathrooms === 'number') ? prop.attributes.bathrooms : '-';
         const price = formatPrice(prop.price);
         const status = prop.status || 'Available';
-        
-        const statusClass = status.toLowerCase() === 'sold' ? 'bg-danger' : 
-                           status.toLowerCase() === 'available' ? 'bg-success' : 'bg-warning';
-        
+
+        const statusClass = status.toLowerCase() === 'sold' ? 'bg-danger' :
+                            status.toLowerCase() === 'available' ? 'bg-success' : 'bg-warning';
+
+        const row = document.createElement('tr');
         row.innerHTML = `
             <td>${address}</td>
             <td><span class="badge bg-secondary">${type}</span></td>
@@ -277,10 +270,9 @@ function renderPropertyTable(properties) {
             <td class="price-cell">${price}</td>
             <td><span class="badge ${statusClass} status-badge">${status}</span></td>
         `;
-        
         tbody.appendChild(row);
     });
-    
+
     if (sortedProperties.length > 50) {
         const row = document.createElement('tr');
         row.innerHTML = `
